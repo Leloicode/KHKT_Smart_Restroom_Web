@@ -333,31 +333,39 @@ function renderRealData(data) {
   barSmoke.style.width = Math.min(100, (smoke / 4095) * 100 * 2) + '%';
 
   const hasMq2CalibrationFlag = data.mq2Ready !== undefined && data.mq2Ready !== null;
+  const triggerAdc = Number(data.mq2TriggerAdc ?? configuredSmokeThreshold ?? 1800);
+  const warmupRem = Number(data.mq2WarmupRemainSec ?? 0);
   if (hasMq2CalibrationFlag && data.mq2Ready === false && currentAlertLevel !== 1) {
     barSmoke.style.backgroundColor = 'var(--warning)';
-    valSmokeStatus.innerText = '🔥 Đang làm nóng & lấy nền MQ-2 (chống báo giả)...';
+    valSmokeStatus.innerText = warmupRem > 0
+      ? `🔥 Đang làm nóng MQ-2 (còn ${warmupRem}s)...`
+      : '🔥 Đang lấy mẫu nền MQ-2 (chống báo giả)...';
     valSmokeStatus.style.color = 'var(--warning-dark)';
   } else if (currentAlertLevel === 1 || (!hasMq2CalibrationFlag && smoke > configuredSmokeThreshold)) {
     barSmoke.style.backgroundColor = 'var(--danger)';
-    valSmokeStatus.innerText = '⚠️ Phát hiện khói thuốc / vape!';
+    valSmokeStatus.innerText = `⚠️ Phát hiện khói! (Ngưỡng báo: ≥ ${triggerAdc} ADC)`;
     valSmokeStatus.style.color = 'var(--danger)';
   } else {
     barSmoke.style.backgroundColor = 'var(--success)';
     const baseNum = Number(data.mq2Baseline ?? 0);
     valSmokeStatus.innerText = (hasMq2CalibrationFlag && baseNum > 0)
-      ? `Không có khói (Nền: ${baseNum} ADC)`
+      ? `Nền: ${baseNum} • Ngưỡng báo: ≥ ${triggerAdc} ADC`
       : 'Không có khói thuốc lá';
     valSmokeStatus.style.color = 'var(--text-muted)';
   }
 
   // 3. Thời gian ở trong WC
   const stayMins = Number(data.stayMinutes ?? 0);
-  const timeFormatted = `${String(stayMins).padStart(2, '0')}:00`;
+  const hasStaySeconds = data.staySeconds !== undefined && data.staySeconds !== null;
+  const totalStaySec = hasStaySeconds ? Math.max(0, Math.floor(Number(data.staySeconds))) : stayMins * 60;
+  const dispMins = Math.floor(totalStaySec / 60);
+  const dispSecs = totalStaySec % 60;
+  const timeFormatted = `${String(dispMins).padStart(2, '0')}:${String(dispSecs).padStart(2, '0')}`;
   document.getElementById('valStayTime').innerHTML = `${timeFormatted} <small id="valStayLimit">/ ${configuredStayTimeoutMin}p</small>`;
   const barStay = document.getElementById('barStayTime');
   const valStayStatus = document.getElementById('valStayStatus');
 
-  const percentStay = Math.min(100, (stayMins / Math.max(1, configuredStayTimeoutMin)) * 100);
+  const percentStay = Math.min(100, (totalStaySec / Math.max(60, configuredStayTimeoutMin * 60)) * 100);
   barStay.style.width = percentStay + '%';
 
   if (stayMins >= configuredStayTimeoutMin || currentAlertLevel === 4) {
@@ -365,9 +373,11 @@ function renderRealData(data) {
     valStayStatus.innerText = `⚠️ Ở quá ${configuredStayTimeoutMin}p (Cần kiểm tra)`;
     valStayStatus.style.color = 'var(--danger)';
   } else {
-    barStay.style.backgroundColor = 'var(--success)';
-    valStayStatus.innerText = data.presence ? `Có người (${stayMins} phút)` : "Chưa có người";
-    valStayStatus.style.color = 'var(--text-muted)';
+    barStay.style.backgroundColor = data.presence ? 'var(--primary)' : 'var(--success)';
+    valStayStatus.innerText = data.presence
+      ? `🟢 PIR phát hiện người (${dispMins}p ${String(dispSecs).padStart(2, '0')}s)`
+      : "Chưa có người (PIR trống)";
+    valStayStatus.style.color = data.presence ? 'var(--primary)' : 'var(--text-muted)';
   }
 
   // 4. Hiện diện & số học sinh
@@ -383,10 +393,10 @@ function renderRealData(data) {
     valPresence.innerText = `⚠️ Tụ tập đông người (${occ} học sinh)`;
     valPresence.style.color = 'var(--warning-dark)';
   } else {
-    barOccupancy.style.backgroundColor = 'var(--primary)';
+    barOccupancy.style.backgroundColor = presence ? 'var(--success)' : 'var(--primary)';
     barOccupancy.style.width = Math.min(100, occ * 25) + '%';
-    valPresence.innerText = presence ? 'PIR: Có người trong WC' : 'PIR: Khu vực WC trống';
-    valPresence.style.color = 'var(--text-muted)';
+    valPresence.innerText = presence ? '🟢 PIR: CÓ NGƯỜI TRONG WC' : '⚪ PIR: Khu vực WC trống';
+    valPresence.style.color = presence ? 'var(--success-dark)' : 'var(--text-muted)';
   }
 
   renderEmergencyBanner(currentAlertLevel);
