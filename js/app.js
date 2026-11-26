@@ -111,6 +111,16 @@ let audioContext = null;
 let mediaStream = null;
 let analyser = null;
 let visualizerAnimationId = null;
+let pttSourceNode = null;
+let pttProcessorNode = null;
+let pttSilentGainNode = null;
+let pttRecordedChunks = [];
+let pttRecordedSamples = 0;
+let pttRecordStartMs = 0;
+let pttTimerInterval = null;
+const PTT_TARGET_SAMPLE_RATE = 8000;
+const PTT_MAX_DURATION_SEC = 6;
+const PTT_MIN_DURATION_SEC = 0.25;
 
 let previousOnlineStatus = null;
 let latestStatusSeq = 0;
@@ -322,13 +332,21 @@ function renderRealData(data) {
   const valSmokeStatus = document.getElementById('valSmokeStatus');
   barSmoke.style.width = Math.min(100, (smoke / 4095) * 100 * 2) + '%';
 
-  if (smoke > configuredSmokeThreshold || currentAlertLevel === 1) {
+  const hasMq2CalibrationFlag = data.mq2Ready !== undefined && data.mq2Ready !== null;
+  if (hasMq2CalibrationFlag && data.mq2Ready === false && currentAlertLevel !== 1) {
+    barSmoke.style.backgroundColor = 'var(--warning)';
+    valSmokeStatus.innerText = '🔥 Đang làm nóng & lấy nền MQ-2 (chống báo giả)...';
+    valSmokeStatus.style.color = 'var(--warning-dark)';
+  } else if (currentAlertLevel === 1 || (!hasMq2CalibrationFlag && smoke > configuredSmokeThreshold)) {
     barSmoke.style.backgroundColor = 'var(--danger)';
     valSmokeStatus.innerText = '⚠️ Phát hiện khói thuốc / vape!';
     valSmokeStatus.style.color = 'var(--danger)';
   } else {
     barSmoke.style.backgroundColor = 'var(--success)';
-    valSmokeStatus.innerText = 'Không có khói thuốc lá';
+    const baseNum = Number(data.mq2Baseline ?? 0);
+    valSmokeStatus.innerText = (hasMq2CalibrationFlag && baseNum > 0)
+      ? `Không có khói (Nền: ${baseNum} ADC)`
+      : 'Không có khói thuốc lá';
     valSmokeStatus.style.color = 'var(--text-muted)';
   }
 
@@ -788,29 +806,116 @@ function setupPttListeners() {
   }
 }
 
+function encodePcm8FromFloat32(chunks, inputSampleRate, targetSampleRate = PTT_TARGET_SAMPLE_RATE) {
+  let totalLen = 0;
+  for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+  if (totalLen === 0) return new Uint8Array(0);
+
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    merged.set(chunks[i], offset);
+    offset += chunks[i].length;
+  }
+
+  const ratio = Math.max(1, inputSampleRate / targetSampleRate);
+  const outLength = Math.min(
+    PTT_MAX_DURATION_SEC * targetSampleRate,
+    Math.floor(totalLen / ratio)
+  );
+  if (outLength <= 0) return new Uint8Array(0);
+
+  // Downsample bằng trung bình khối (chống răng cưa) + tìm đỉnh âm lượng để khuếch đại tự động
+  const downsampled = new Float32Array(outLength);
+  let peak = 0;
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(totalLen, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += merged[j];
+    const val = sum / (end - start);
+    downsampled[i] = val;
+    const absVal = Math.abs(val);
+    if (absVal > peak) peak = absVal;
+  }
+
+  // Tự động khuếch đại giọng nhỏ (tối đa x5) để loa 4Ω 3W phát rõ ràng
+  const gain = peak > 0.015 ? Math.min(5.0, 0.92 / peak) : 1.0;
+  const pcm8 = new Uint8Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const sample = Math.max(-1, Math.min(1, downsampled[i] * gain));
+    pcm8[i] = Math.max(0, Math.min(255, Math.round((sample * 0.5 + 0.5) * 255)));
+  }
+  return pcm8;
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary);
+}
+
+function cleanupPttAudioNodes() {
+  if (pttTimerInterval) {
+    clearInterval(pttTimerInterval);
+    pttTimerInterval = null;
+  }
+  try {
+    if (pttProcessorNode) {
+      pttProcessorNode.onaudioprocess = null;
+      pttProcessorNode.disconnect();
+    }
+  } catch (_e) { /* ignore */ }
+  try {
+    if (pttSourceNode) pttSourceNode.disconnect();
+  } catch (_e) { /* ignore */ }
+  try {
+    if (pttSilentGainNode) pttSilentGainNode.disconnect();
+  } catch (_e) { /* ignore */ }
+  pttProcessorNode = null;
+  pttSourceNode = null;
+  pttSilentGainNode = null;
+}
+
 async function startPTT() {
   if (isPttActive) return;
   isPttActive = true;
   const mySession = ++pttSessionId;
+  pttRecordedChunks = [];
+  pttRecordedSamples = 0;
+  pttRecordStartMs = Date.now();
 
   const btn = document.getElementById('btnPtt');
   const label = document.getElementById('pttLabel');
   const hint = document.getElementById('pttHint');
 
   if (btn) btn.classList.add('active');
-  if (label) label.innerText = 'ĐANG NÓI...';
-  if (hint) hint.innerText = 'Giọng nói đang truyền tới Loa hộp 4Ω 3W (3020)';
+  if (label) label.innerText = 'ĐANG THU ÂM...';
+  if (hint) hint.innerText = '🔴 Đang thu giọng nói (0.0s / 6s) — Thả tay để phát ra Loa 4Ω 3W';
 
-  // Gửi tín hiệu báo hiệu đàm thoại xuống ESP32 để phát chuông chú ý tại loa sa bàn
+  // Gửi tín hiệu chuông chú ý xuống ESP32 báo hiệu chuẩn bị có giọng nói giáo viên
   postStatusCommand('CHIME', null, { silentTelegram: true }).catch((err) => {
     console.warn("PTT CHIME error:", err.message);
   });
 
   try {
     if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    if (typeof audioContext.resume === 'function' && audioContext.state === 'suspended') {
+      await audioContext.resume();
+    }
     let acquiredStream = null;
     if (!mediaStream) {
-      acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      acquiredStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
     }
     if (!isPttActive || mySession !== pttSessionId) {
       if (acquiredStream && typeof acquiredStream.getTracks === 'function') {
@@ -823,12 +928,53 @@ async function startPTT() {
     }
 
     const source = audioContext.createMediaStreamSource(mediaStream);
+    pttSourceNode = source;
     analyser = audioContext.createAnalyser();
     analyser.fftSize = 64;
     source.connect(analyser);
+
+    // Thu mẫu âm thanh PCM thực từ micro trình duyệt để truyền xuống ESP32
+    if (typeof audioContext.createScriptProcessor === 'function') {
+      const srcRate = Number(audioContext.sampleRate) || 44100;
+      const maxInputSamples = Math.ceil(srcRate * PTT_MAX_DURATION_SEC);
+      pttProcessorNode = audioContext.createScriptProcessor(2048, 1, 1);
+      pttProcessorNode.onaudioprocess = (ev) => {
+        if (!isPttActive || mySession !== pttSessionId) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        pttRecordedChunks.push(new Float32Array(input));
+        pttRecordedSamples += input.length;
+        if (pttRecordedSamples >= maxInputSamples) {
+          stopPTT();
+        }
+      };
+      source.connect(pttProcessorNode);
+      if (typeof audioContext.createGain === 'function') {
+        pttSilentGainNode = audioContext.createGain();
+        pttSilentGainNode.gain.value = 0;
+        pttProcessorNode.connect(pttSilentGainNode);
+        pttSilentGainNode.connect(audioContext.destination);
+      } else if (audioContext.destination) {
+        pttProcessorNode.connect(audioContext.destination);
+      }
+    }
+
+    pttRecordStartMs = Date.now();
+    pttTimerInterval = setInterval(() => {
+      if (!isPttActive || mySession !== pttSessionId) return;
+      const sec = Math.min(PTT_MAX_DURATION_SEC, (Date.now() - pttRecordStartMs) / 1000);
+      const hintEl = document.getElementById('pttHint');
+      if (hintEl) {
+        hintEl.innerText = `🔴 Đang thu giọng nói (${sec.toFixed(1)}s / ${PTT_MAX_DURATION_SEC}s) — Thả tay để phát ra Loa 4Ω 3W`;
+      }
+      if (sec >= PTT_MAX_DURATION_SEC) {
+        stopPTT();
+      }
+    }, 150);
+
     drawVisualizer(mySession);
   } catch (_err) {
     if (!isPttActive || mySession !== pttSessionId) return;
+    cleanupPttAudioNodes();
     const canvas = document.getElementById('audioVisualizer');
     if (canvas && typeof canvas.getContext === 'function') {
       const ctx = canvas.getContext('2d');
@@ -840,10 +986,17 @@ async function startPTT() {
   }
 }
 
-function stopPTT() {
+async function stopPTT() {
   if (!isPttActive) return;
   isPttActive = false;
   pttSessionId++;
+
+  const capturedChunks = pttRecordedChunks;
+  const capturedSamples = pttRecordedSamples;
+  const inputRate = Number(audioContext?.sampleRate) || 44100;
+  pttRecordedChunks = [];
+  pttRecordedSamples = 0;
+  cleanupPttAudioNodes();
 
   const btn = document.getElementById('btnPtt');
   const label = document.getElementById('pttLabel');
@@ -851,7 +1004,6 @@ function stopPTT() {
 
   if (btn) btn.classList.remove('active');
   if (label) label.innerText = 'NHẤN GIỮ ĐỂ NÓI';
-  if (hint) hint.innerText = 'Chạm & giữ nút tròn để phát giọng nói';
 
   if (visualizerAnimationId) {
     cancelAnimationFrame(visualizerAnimationId);
@@ -862,6 +1014,37 @@ function stopPTT() {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
   }
+
+  const durationSec = capturedSamples / inputRate;
+  if (capturedChunks.length > 0 && durationSec >= PTT_MIN_DURATION_SEC) {
+    const pcm8 = encodePcm8FromFloat32(capturedChunks, inputRate, PTT_TARGET_SAMPLE_RATE);
+    if (pcm8.length >= 400) {
+      const durationMs = Math.round((pcm8.length / PTT_TARGET_SAMPLE_RATE) * 1000);
+      const secText = (durationMs / 1000).toFixed(1);
+      if (hint) hint.innerText = `📡 Đang truyền giọng nói (${secText}s) xuống loa ESP32...`;
+      try {
+        const audioBase64 = uint8ToBase64(pcm8);
+        await postStatusCommand(
+          'PLAY_VOICE',
+          { sampleRate: PTT_TARGET_SAMPLE_RATE, durationMs },
+          { audioBase64, sampleRate: PTT_TARGET_SAMPLE_RATE, durationMs, silentTelegram: true }
+        );
+        if (hint) hint.innerText = `✅ Đã phát giọng nói (${secText}s) tới Loa hộp 4Ω 3W (3020)!`;
+        addLogEntry(
+          "🎙️ Đàm thoại bộ đàm (PTT)",
+          `Giọng nói ${secText}s (${Math.round(pcm8.length / 1024)} KB)`,
+          "badge-info",
+          "Đã truyền tới loa hộp 4Ω 3W (3020)"
+        );
+      } catch (err) {
+        if (hint) hint.innerText = `❌ Gửi giọng nói lỗi: ${err.message}`;
+        addLogEntry("❌ Lỗi truyền giọng nói PTT", err.message, "badge-danger", "Vui lòng thử lại");
+      }
+      return;
+    }
+  }
+
+  if (hint) hint.innerText = 'Chạm & giữ nút tròn (>0.5s) để ghi âm & phát giọng nói';
 }
 
 function drawVisualizer(sessionId = pttSessionId) {

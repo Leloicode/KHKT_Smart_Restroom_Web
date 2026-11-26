@@ -11,8 +11,12 @@ import http from 'http';
 import https from 'https';
 
 const STATE_FILE = path.join(os.tmpdir(), 'khkt_device_state.json');
+const VOICE_FILE = path.join(os.tmpdir(), 'khkt_voice_clip.json');
 const CACHE_KEY = '__khktDeviceState';
+const VOICE_CACHE_KEY = '__khktVoiceClip';
 const MAX_COMMAND_QUEUE = 20;
+const MAX_VOICE_BYTES = 65536; // Tối đa ~8 giây âm thanh 8kHz 8-bit PCM (~64 KB)
+const MIN_VOICE_BYTES = 400;   // Tối thiểu ~50ms âm thanh hợp lệ
 
 const RESERVED_TELEMETRY_KEYS = new Set([
   'commandQueue',
@@ -228,14 +232,134 @@ export function saveSharedState(state) {
 // Đặt lại trạng thái dùng chung (hữu ích cho kiểm thử độc lập)
 export function resetSharedState() {
   delete globalThis[CACHE_KEY];
+  delete globalThis[VOICE_CACHE_KEY];
   try {
     if (fs.existsSync(STATE_FILE)) {
       fs.unlinkSync(STATE_FILE);
+    }
+    if (fs.existsSync(VOICE_FILE)) {
+      fs.unlinkSync(VOICE_FILE);
     }
   } catch (err) {
     console.error("Lỗi xóa file state:", err.message);
   }
   return normalizeState(defaultState);
+}
+
+function getVoiceKvKey() {
+  const kv = getKvConfig();
+  if (!kv) return null;
+  return { ...kv, key: `${kv.key}:voice_clip` };
+}
+
+export function getSharedVoiceClip() {
+  try {
+    if (fs.existsSync(VOICE_FILE)) {
+      const content = fs.readFileSync(VOICE_FILE, 'utf-8');
+      if (content && content.trim()) {
+        const parsed = JSON.parse(content);
+        if (parsed && typeof parsed.audioBase64 === 'string' && parsed.audioBase64.length > 0) {
+          globalThis[VOICE_CACHE_KEY] = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch (err) {
+    console.error("Lỗi đọc voice clip từ tmpdir:", err.message);
+  }
+  return globalThis[VOICE_CACHE_KEY] || null;
+}
+
+export function saveSharedVoiceClip(clip) {
+  globalThis[VOICE_CACHE_KEY] = clip;
+  try {
+    fs.writeFileSync(VOICE_FILE, JSON.stringify(clip), 'utf-8');
+  } catch (err) {
+    console.error("Lỗi ghi voice clip vào tmpdir:", err.message);
+  }
+  return clip;
+}
+
+export async function loadPersistentVoiceClip() {
+  const kv = getVoiceKvKey();
+  if (kv) {
+    try {
+      const res = await httpRequest(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(['GET', kv.key]),
+        timeoutMs: 4000
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && data.result !== undefined && data.result !== null) {
+          const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
+          if (parsed && typeof parsed.audioBase64 === 'string' && parsed.audioBase64.length > 0) {
+            saveSharedVoiceClip(parsed);
+            return parsed;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("KV GET voice clip lỗi, dùng bộ nhớ cục bộ:", err.message);
+    }
+  }
+  return getSharedVoiceClip();
+}
+
+export async function savePersistentVoiceClip({ audioBase64, sampleRate = 8000, durationMs = 0 }) {
+  if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+    throw new Error('Missing audioBase64 payload');
+  }
+  const cleanB64 = audioBase64.trim().replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+    throw new Error('Invalid base64 audio encoding');
+  }
+  const rawBuf = Buffer.from(cleanB64, 'base64');
+  if (rawBuf.length < MIN_VOICE_BYTES) {
+    throw new Error('Voice clip too short');
+  }
+  if (rawBuf.length > MAX_VOICE_BYTES) {
+    throw new Error(`Voice clip exceeds ${MAX_VOICE_BYTES} bytes limit`);
+  }
+
+  const safeRate = Math.min(16000, Math.max(4000, Math.round(Number(sampleRate) || 8000)));
+  const computedDurationMs = Math.round((rawBuf.length / safeRate) * 1000);
+  const clip = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    sampleRate: safeRate,
+    format: 'pcm_u8',
+    bytes: rawBuf.length,
+    durationMs: Number(durationMs) > 0 ? Math.round(Number(durationMs)) : computedDurationMs,
+    audioBase64: rawBuf.toString('base64'),
+    createdAt: new Date().toISOString()
+  };
+
+  saveSharedVoiceClip(clip);
+
+  const kv = getVoiceKvKey();
+  if (kv) {
+    try {
+      const res = await httpRequest(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(['SET', kv.key, JSON.stringify(clip)]),
+        timeoutMs: 4000
+      });
+      if (!res || !res.ok) {
+        console.warn(`KV SET voice clip không thành công: HTTP ${res?.status}`);
+      }
+    } catch (err) {
+      console.warn("KV SET voice clip lỗi, giữ bộ nhớ cục bộ:", err.message);
+    }
+  }
+  return clip;
 }
 
 export async function loadPersistentState() {
@@ -303,9 +427,9 @@ export async function enqueueCommand(command, payload = null, source = 'api') {
   const cmd = command.trim();
   const state = await loadPersistentState();
 
-  // Gộp trùng lệnh SET_LOGIC (chỉ giữ cấu hình mới nhất, không làm rơi lệnh khác)
-  if (cmd === 'SET_LOGIC') {
-    state.commandQueue = state.commandQueue.filter((item) => item.command !== 'SET_LOGIC');
+  // Gộp trùng lệnh SET_LOGIC hoặc PLAY_VOICE (chỉ giữ bản mới nhất, không làm rơi lệnh khác)
+  if (cmd === 'SET_LOGIC' || cmd === 'PLAY_VOICE') {
+    state.commandQueue = state.commandQueue.filter((item) => item.command !== cmd);
   }
 
   state.commandQueue.push({
@@ -377,7 +501,28 @@ export default async function handler(req, res) {
         const source = (typeof parsed.source === 'string' && parsed.source.trim()) ||
           (typeof sourceHeader === 'string' && sourceHeader.trim()) ||
           'web';
-        const result = await enqueueCommand(cmd, parsed.payload ?? null, source);
+
+        let cmdPayload = parsed.payload ?? null;
+
+        // Hỗ trợ lưu clip giọng nói bộ đàm (Walkie-Talkie PCM 8kHz 8-bit) ngay trong cùng endpoint
+        if (cmd === 'PLAY_VOICE' && typeof parsed.audioBase64 === 'string') {
+          const sampleRate = parsed.sampleRate ?? parsed.payload?.sampleRate ?? 8000;
+          const durationMs = parsed.durationMs ?? parsed.payload?.durationMs ?? 0;
+          const savedClip = await savePersistentVoiceClip({
+            audioBase64: parsed.audioBase64,
+            sampleRate,
+            durationMs
+          });
+          cmdPayload = {
+            clipId: savedClip.id,
+            sampleRate: savedClip.sampleRate,
+            bytes: savedClip.bytes,
+            durationMs: savedClip.durationMs,
+            format: savedClip.format
+          };
+        }
+
+        const result = await enqueueCommand(cmd, cmdPayload, source);
 
         return res.status(200).json({
           success: true,
@@ -423,8 +568,34 @@ export default async function handler(req, res) {
     }
   }
 
-  // GET: Web Dashboard truy vấn trạng thái để hiển thị giao diện
+  // GET: Web Dashboard truy vấn trạng thái HOẶC ESP32 tải file giọng nói bộ đàm (?audio=1)
   if (req.method === 'GET') {
+    const queryAudio = req.query?.audio || (typeof req.url === 'string' && req.url.includes('audio=1') ? '1' : null);
+    if (String(queryAudio) === '1') {
+      const clip = await loadPersistentVoiceClip();
+      if (!clip || !clip.audioBase64) {
+        return res.status(404).json({ success: false, error: 'Chưa có đoạn ghi âm giọng nói nào' });
+      }
+      const queryMeta = req.query?.meta || (typeof req.url === 'string' && req.url.includes('meta=1') ? '1' : null);
+      if (String(queryMeta) === '1') {
+        return res.status(200).json({
+          success: true,
+          clipId: clip.id,
+          sampleRate: clip.sampleRate,
+          bytes: clip.bytes,
+          durationMs: clip.durationMs,
+          format: clip.format,
+          createdAt: clip.createdAt
+        });
+      }
+      const pcmBuffer = Buffer.from(clip.audioBase64, 'base64');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(pcmBuffer.length));
+      res.setHeader('X-Audio-Clip-Id', String(clip.id));
+      res.setHeader('X-Audio-Sample-Rate', String(clip.sampleRate));
+      return res.status(200).send(pcmBuffer);
+    }
+
     const state = await loadPersistentState();
     let isLive = false;
     if (state.lastUpdated) {
