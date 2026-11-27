@@ -36,10 +36,14 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+html,
 body {
   background-color: var(--bg-main);
   color: var(--text-primary);
   min-height: 100vh;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -171,9 +175,13 @@ body {
   display: none;
   background: linear-gradient(90deg, #ef4444 0%, #b91c1c 100%);
   color: white;
-  padding: 10px 16px;
-  box-shadow: 0 4px 10px rgba(239, 68, 68, 0.3);
+  padding: 10px 14px;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.35);
   animation: blinkRed 1s infinite alternate;
+  position: sticky;
+  top: 56px;
+  z-index: 105;
+  width: 100%;
 }
 
 .emergency-banner.show {
@@ -187,24 +195,39 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
   font-weight: 700;
+  min-width: 0;
+  flex: 1;
+  line-height: 1.3;
 }
 
 .emergency-icon {
-  font-size: 1.3rem;
+  font-size: 1.25rem;
+  flex-shrink: 0;
 }
 
 .btn-cancel-alert {
   background: white;
   color: #b91c1c;
-  border: none;
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 0.78rem;
+  border: 2px solid #ffffff;
+  padding: 8px 14px;
+  min-height: 38px;
+  border-radius: 8px;
+  font-size: 0.8rem;
   font-weight: 800;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  touch-action: manipulation;
+  position: relative;
+  z-index: 110;
+}
+
+.btn-cancel-alert:active {
+  transform: scale(0.96);
+  background: #fee2e2;
 }
 
 @keyframes blinkRed {
@@ -383,6 +406,8 @@ body {
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
   transition: transform 0.2s, box-shadow 0.2s;
 }
 
@@ -920,8 +945,15 @@ body {
   }
 
   .tab-bar-wrapper {
-    top: 54px;
-    padding: 6px 12px;
+    position: relative;
+    top: auto;
+    z-index: 80;
+    padding: 6px 10px;
+  }
+
+  .emergency-banner {
+    top: 52px;
+    padding: 8px 10px;
   }
 
   .segmented-control {
@@ -929,17 +961,19 @@ body {
   }
 
   .segment-btn {
-    padding: 8px 10px;
-    font-size: 0.82rem;
+    padding: 8px 8px;
+    font-size: 0.8rem;
   }
 
   .container {
     padding: 10px;
+    max-width: 100vw;
+    overflow-x: hidden;
   }
 
-  /* 4 THẺ CẢM BIẾN TRÊN MOBILE: LƯỚI 2X2 ĐỐI XỨNG CÂN BẰNG */
+  /* 4 THẺ CẢM BIẾN TRÊN MOBILE: LƯỚI 2X2 ĐỐI XỨNG CÂN BẰNG KHÔNG TRÀN VIỀN */
   .metrics-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 8px;
   }
 
@@ -1043,7 +1077,41 @@ body {
 .security-status-left {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.security-status-left > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.security-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-security-cancel {
+  background: #10b981;
+  color: #ffffff;
+  border: none;
+  padding: 8px 14px;
+  min-height: 36px;
+  border-radius: 20px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(16, 185, 129, 0.35);
+  touch-action: manipulation;
+}
+
+.btn-security-cancel:active {
+  transform: scale(0.96);
+  background: #059669;
 }
 
 .security-status-badge {

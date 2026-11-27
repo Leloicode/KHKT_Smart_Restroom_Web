@@ -79,7 +79,7 @@ let pendingLogicSettings = null;
 
 // Lắng nghe người dùng kéo slider để không bị dữ liệu tải về đè lên lúc đang kéo
 function setupSliderListeners() {
-  ['inputStayTimeout', 'inputSoundHold', 'inputSmokeThresh'].forEach((id) => {
+  ['inputMaxOccupancy', 'inputStayTimeout'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     ['pointerdown', 'mousedown', 'touchstart', 'input'].forEach((ev) => {
@@ -103,8 +103,7 @@ function setupSliderListeners() {
 let isEsp32Online = false;
 let currentAlertLevel = 0; // 0: Normal, 1: Smoke, 2: Violence, 3: Overcrowded, 4: Overtime
 let configuredStayTimeoutMin = 10;
-let configuredSoundHoldSec = 1.5;
-let configuredSmokeThreshold = 1800;
+let configuredMaxOccupancy = 3;
 let currentConnectedWifi = "Chưa kết nối";
 
 let audioContext = null;
@@ -124,6 +123,7 @@ const PTT_MIN_DURATION_SEC = 0.25;
 
 let previousOnlineStatus = null;
 let latestStatusSeq = 0;
+let pendingResetUntil = 0;
 let isPttActive = false;
 let pttSessionId = 0;
 let lastTouchTimestamp = 0;
@@ -254,21 +254,22 @@ function renderRealData(data) {
     document.getElementById('valConnectionStatus').innerText = "Chờ kết nối ESP32";
   }
 
-  currentAlertLevel = Number(data.alertLevel ?? 0);
+  const rawAlertLevel = Number(data.alertLevel ?? 0);
+  if (rawAlertLevel === 0) {
+    pendingResetUntil = 0;
+  }
+  currentAlertLevel = (pendingResetUntil > Date.now()) ? 0 : rawAlertLevel;
 
   if (pendingLogicSettings) {
-    const hasAllSettings =
-      data.stayTimeoutSetting !== undefined && data.stayTimeoutSetting !== null &&
-      data.soundHoldSetting !== undefined && data.soundHoldSetting !== null &&
-      data.smokeThresholdSetting !== undefined && data.smokeThresholdSetting !== null;
+    const hasStay = data.stayTimeoutSetting !== undefined && data.stayTimeoutSetting !== null;
+    const hasOcc = data.maxOccupancySetting !== undefined && data.maxOccupancySetting !== null;
 
-    const stayMatches = hasAllSettings && Number(data.stayTimeoutSetting) === pendingLogicSettings.stayTimeout;
-    const soundMatches = hasAllSettings && Math.abs(Number(data.soundHoldSetting) - pendingLogicSettings.soundHold) < 0.05;
-    const smokeMatches = hasAllSettings && Number(data.smokeThresholdSetting) === pendingLogicSettings.smokeThresh;
+    const stayMatches = hasStay && Number(data.stayTimeoutSetting) === pendingLogicSettings.stayTimeout;
+    const occMatches = !hasOcc || Number(data.maxOccupancySetting) === pendingLogicSettings.maxOccupancy;
 
-    if (stayMatches && soundMatches && smokeMatches) {
+    if (stayMatches && occMatches) {
       pendingLogicSettings = null;
-      addLogEntry("✅ ESP32 đã xác nhận cấu hình", `Ở tối đa: ${data.stayTimeoutSetting}p | Lọc âm: ${data.soundHoldSetting}s | Khói: ${data.smokeThresholdSetting}`, "badge-success", "Đồng bộ NVS thành công");
+      addLogEntry("✅ ESP32 đã xác nhận cấu hình", `Tụ tập: ≥${data.maxOccupancySetting ?? configuredMaxOccupancy} học sinh | Thời gian: ${data.stayTimeoutSetting} phút`, "badge-success", "Đồng bộ NVS thành công");
     } else if (Date.now() > pendingLogicSettings.expiresAt) {
       pendingLogicSettings = null;
       addLogEntry("⚠️ Hết thời gian chờ đồng bộ cấu hình", "Đọc lại giá trị hiện hành từ ESP32", "badge-warning", "Vui lòng kiểm tra kết nối phần cứng");
@@ -278,12 +279,9 @@ function renderRealData(data) {
   configuredStayTimeoutMin = pendingLogicSettings
     ? pendingLogicSettings.stayTimeout
     : Number(data.stayTimeoutSetting ?? configuredStayTimeoutMin ?? 10);
-  configuredSoundHoldSec = pendingLogicSettings
-    ? pendingLogicSettings.soundHold
-    : Number(data.soundHoldSetting ?? configuredSoundHoldSec ?? 1.5);
-  configuredSmokeThreshold = pendingLogicSettings
-    ? pendingLogicSettings.smokeThresh
-    : Number(data.smokeThresholdSetting ?? configuredSmokeThreshold ?? 1800);
+  configuredMaxOccupancy = pendingLogicSettings
+    ? pendingLogicSettings.maxOccupancy
+    : Number(data.maxOccupancySetting ?? configuredMaxOccupancy ?? 3);
 
   updateDynamicThresholdLabels();
 
@@ -292,23 +290,23 @@ function renderRealData(data) {
   document.getElementById('valCurrentWifi').style.color = isOnline ? "var(--primary)" : "var(--text-muted)";
   document.getElementById('settingsWifiStatus').innerText = currentConnectedWifi;
 
-  // Tự động đồng bộ các thanh trượt trong Tab Cài Đặt theo giá trị thực lưu trong Flash ESP32
+  // Tự động đồng bộ 2 thanh trượt (Số người tụ tập & Thời gian cảnh báo) theo giá trị thực lưu trong Flash ESP32
   if (!isUserEditingSettings && !isSavingLogicSettings && !pendingLogicSettings) {
+    if (data.maxOccupancySetting !== undefined && data.maxOccupancySetting !== null) {
+      const elOcc = document.getElementById('inputMaxOccupancy');
+      const lblOcc = document.getElementById('lblMaxOccupancy');
+      if (elOcc) elOcc.value = data.maxOccupancySetting;
+      if (lblOcc) lblOcc.innerText = data.maxOccupancySetting + ' học sinh';
+    }
     if (data.stayTimeoutSetting !== undefined && data.stayTimeoutSetting !== null) {
-      document.getElementById('inputStayTimeout').value = data.stayTimeoutSetting;
-      document.getElementById('lblStayTimeout').innerText = data.stayTimeoutSetting + ' phút';
-    }
-    if (data.soundHoldSetting !== undefined && data.soundHoldSetting !== null) {
-      document.getElementById('inputSoundHold').value = data.soundHoldSetting;
-      document.getElementById('lblSoundHold').innerText = data.soundHoldSetting + ' giây';
-    }
-    if (data.smokeThresholdSetting !== undefined && data.smokeThresholdSetting !== null) {
-      document.getElementById('inputSmokeThresh').value = data.smokeThresholdSetting;
-      document.getElementById('lblSmokeThresh').innerText = data.smokeThresholdSetting;
+      const elStay = document.getElementById('inputStayTimeout');
+      const lblStay = document.getElementById('lblStayTimeout');
+      if (elStay) elStay.value = data.stayTimeoutSetting;
+      if (lblStay) lblStay.innerText = data.stayTimeoutSetting + ' phút';
     }
   }
 
-  // 1. Cảm biến âm thanh KY-038
+  // 1. Cảm biến âm thanh KY-038 (Tự động phát hiện la hét / vỗ tay và tự hạ về bình thường khi yên tĩnh)
   const soundDb = Number(data.soundNoise ?? 0);
   document.getElementById('valSoundNoise').innerHTML = `${soundDb} <small>dB</small>`;
   const barSound = document.getElementById('barSound');
@@ -325,7 +323,7 @@ function renderRealData(data) {
     valSoundStatus.style.color = 'var(--text-muted)';
   }
 
-  // 2. Cảm biến khói MQ-2
+  // 2. Cảm biến khói MQ-2 (Tự động hiệu chuẩn nền & tự động phát hiện khói)
   const smoke = Number(data.smokeRaw ?? 0);
   document.getElementById('valSmokeRaw').innerHTML = `${smoke} <small>ADC</small>`;
   const barSmoke = document.getElementById('barSmoke');
@@ -333,7 +331,6 @@ function renderRealData(data) {
   barSmoke.style.width = Math.min(100, (smoke / 4095) * 100 * 2) + '%';
 
   const hasMq2CalibrationFlag = data.mq2Ready !== undefined && data.mq2Ready !== null;
-  const triggerAdc = Number(data.mq2TriggerAdc ?? configuredSmokeThreshold ?? 1800);
   const warmupRem = Number(data.mq2WarmupRemainSec ?? 0);
   if (hasMq2CalibrationFlag && data.mq2Ready === false && currentAlertLevel !== 1) {
     barSmoke.style.backgroundColor = 'var(--warning)';
@@ -341,23 +338,32 @@ function renderRealData(data) {
       ? `🔥 Đang làm nóng MQ-2 (còn ${warmupRem}s)...`
       : '🔥 Đang lấy mẫu nền MQ-2 (chống báo giả)...';
     valSmokeStatus.style.color = 'var(--warning-dark)';
-  } else if (currentAlertLevel === 1 || (!hasMq2CalibrationFlag && smoke > configuredSmokeThreshold)) {
+  } else if (currentAlertLevel === 1 || (!hasMq2CalibrationFlag && smoke > 1800)) {
     barSmoke.style.backgroundColor = 'var(--danger)';
-    valSmokeStatus.innerText = `⚠️ Phát hiện khói! (Ngưỡng báo: ≥ ${triggerAdc} ADC)`;
+    valSmokeStatus.innerText = '⚠️ Phát hiện khói thuốc / vape bất thường!';
     valSmokeStatus.style.color = 'var(--danger)';
   } else {
     barSmoke.style.backgroundColor = 'var(--success)';
     const baseNum = Number(data.mq2Baseline ?? 0);
     valSmokeStatus.innerText = (hasMq2CalibrationFlag && baseNum > 0)
-      ? `Nền: ${baseNum} • Ngưỡng báo: ≥ ${triggerAdc} ADC`
+      ? `Không khí sạch ổn định (Nền: ${baseNum} ADC)`
       : 'Không có khói thuốc lá';
     valSmokeStatus.style.color = 'var(--text-muted)';
   }
 
-  // 3. Thời gian ở trong WC
-  const stayMins = Number(data.stayMinutes ?? 0);
+  // 3 & 4. Đồng bộ logic Hiện diện (Cảm biến thân nhiệt PIR) + Số học sinh (Cảm biến cửa IR) + Thời gian ở trong WC
+  const rawOcc = Math.max(0, Number(data.occupancy ?? 0));
+  const rawPresence = Boolean(data.presence ?? false);
+  // Chỉ coi là đang có người hiện diện và đếm thời gian khi PIR báo có người HOẶC đang có cảnh báo quá giờ/tụ tập
+  const hasPersonInside = (rawPresence && rawOcc > 0) || (rawPresence && data.stayMinutes > 0) || currentAlertLevel === 4;
+  const occ = hasPersonInside ? Math.max(1, rawOcc) : (currentAlertLevel === 3 ? rawOcc : 0);
+  const presence = hasPersonInside;
+
+  const stayMins = hasPersonInside ? Number(data.stayMinutes ?? 0) : 0;
   const hasStaySeconds = data.staySeconds !== undefined && data.staySeconds !== null;
-  const totalStaySec = hasStaySeconds ? Math.max(0, Math.floor(Number(data.staySeconds))) : stayMins * 60;
+  const totalStaySec = hasPersonInside
+    ? (hasStaySeconds ? Math.max(0, Math.floor(Number(data.staySeconds))) : stayMins * 60)
+    : 0;
   const dispMins = Math.floor(totalStaySec / 60);
   const dispSecs = totalStaySec % 60;
   const timeFormatted = `${String(dispMins).padStart(2, '0')}:${String(dispSecs).padStart(2, '0')}`;
@@ -365,38 +371,45 @@ function renderRealData(data) {
   const barStay = document.getElementById('barStayTime');
   const valStayStatus = document.getElementById('valStayStatus');
 
-  const percentStay = Math.min(100, (totalStaySec / Math.max(60, configuredStayTimeoutMin * 60)) * 100);
+  const percentStay = hasPersonInside
+    ? Math.min(100, (totalStaySec / Math.max(60, configuredStayTimeoutMin * 60)) * 100)
+    : 0;
   barStay.style.width = percentStay + '%';
 
-  if (stayMins >= configuredStayTimeoutMin || currentAlertLevel === 4) {
+  if ((hasPersonInside && stayMins >= configuredStayTimeoutMin) || currentAlertLevel === 4) {
     barStay.style.backgroundColor = 'var(--danger)';
     valStayStatus.innerText = `⚠️ Ở quá ${configuredStayTimeoutMin}p (Cần kiểm tra)`;
     valStayStatus.style.color = 'var(--danger)';
+  } else if (hasPersonInside) {
+    barStay.style.backgroundColor = 'var(--primary)';
+    valStayStatus.innerText = `🟢 Có hiện diện • Đang đếm giờ (${dispMins}p ${String(dispSecs).padStart(2, '0')}s)`;
+    valStayStatus.style.color = 'var(--primary)';
   } else {
-    barStay.style.backgroundColor = data.presence ? 'var(--primary)' : 'var(--success)';
-    valStayStatus.innerText = data.presence
-      ? `🟢 PIR phát hiện người (${dispMins}p ${String(dispSecs).padStart(2, '0')}s)`
-      : "Chưa có người (PIR trống)";
-    valStayStatus.style.color = data.presence ? 'var(--primary)' : 'var(--text-muted)';
+    barStay.style.backgroundColor = 'var(--success)';
+    valStayStatus.innerText = "Chưa có người (Không đếm giờ)";
+    valStayStatus.style.color = 'var(--text-muted)';
   }
 
-  // 4. Hiện diện & số học sinh
-  const occ = Number(data.occupancy ?? 0);
-  const presence = Boolean(data.presence ?? false);
+  // 4. Hiện diện (Thân nhiệt PIR) & Số học sinh (Cửa IR)
   const barOccupancy = document.getElementById('barOccupancy');
   const valPresence = document.getElementById('valPresence');
   document.getElementById('valOccupancy').innerHTML = `${occ} <small>học sinh</small>`;
 
-  if (currentAlertLevel === 3) {
+  if (currentAlertLevel === 3 || (occ >= configuredMaxOccupancy && presence)) {
     barOccupancy.style.backgroundColor = 'var(--warning)';
     barOccupancy.style.width = '100%';
-    valPresence.innerText = `⚠️ Tụ tập đông người (${occ} học sinh)`;
+    valPresence.innerText = `⚠️ Tụ tập đông người (${occ}/${configuredMaxOccupancy} học sinh)`;
     valPresence.style.color = 'var(--warning-dark)';
+  } else if (presence && occ > 0) {
+    barOccupancy.style.backgroundColor = 'var(--success)';
+    barOccupancy.style.width = Math.min(100, (occ / Math.max(1, configuredMaxOccupancy)) * 100) + '%';
+    valPresence.innerText = `🟢 PIR: Có người • Cửa IR: ${occ} HS (Báo tụ tập: ≥${configuredMaxOccupancy})`;
+    valPresence.style.color = 'var(--success-dark)';
   } else {
-    barOccupancy.style.backgroundColor = presence ? 'var(--success)' : 'var(--primary)';
-    barOccupancy.style.width = Math.min(100, occ * 25) + '%';
-    valPresence.innerText = presence ? '🟢 PIR: CÓ NGƯỜI TRONG WC' : '⚪ PIR: Khu vực WC trống';
-    valPresence.style.color = presence ? 'var(--success-dark)' : 'var(--text-muted)';
+    barOccupancy.style.backgroundColor = 'var(--primary)';
+    barOccupancy.style.width = '0%';
+    valPresence.innerText = '⚪ PIR: Khu vực WC trống • Cửa IR: 0 HS';
+    valPresence.style.color = 'var(--text-muted)';
   }
 
   renderEmergencyBanner(currentAlertLevel);
@@ -452,7 +465,11 @@ function renderSecurityStatus(level, isOnline, data) {
   const title = document.getElementById('securityStatusText');
   const desc = document.getElementById('securityStatusDetail');
   const tag = document.getElementById('securityStatusTag');
+  const btnCancel = document.getElementById('btnSecurityCancelAlert');
   if (!card) return;
+  if (btnCancel) {
+    btnCancel.style.display = (isOnline && level > 0) ? 'inline-flex' : 'none';
+  }
 
   if (!isOnline) {
     card.className = "security-status-card status-safe";
@@ -471,7 +488,7 @@ function renderSecurityStatus(level, isOnline, data) {
     card.className = "security-status-card status-danger";
     if (icon) icon.innerText = "🚨";
     if (title) title.innerText = "🚨 BÁO ĐỘNG ĐỎ: PHÁT HIỆN DẤU HIỆU CÃI VÃ / BẠO LỰC!";
-    if (desc) desc.innerText = `Cảm biến âm thanh KY-038 ghi nhận tiếng la hét dồn dập >85dB kéo dài >${configuredSoundHoldSec}s. Còi răn đe tại chỗ đang hú!`;
+    if (desc) desc.innerText = "Cảm biến âm thanh KY-038 ghi nhận tiếng la hét dồn dập >85dB. Còi răn đe tại chỗ đã kích hoạt!";
     if (tag) {
       tag.className = "badge-status-danger";
       tag.innerText = "NGUY CƠ BẠO LỰC";
@@ -587,52 +604,44 @@ window.triggerHardwareTest = async function(cmd) {
 setInterval(fetchDeviceStatus, 2000);
 fetchDeviceStatus();
 
-// --- 7. CÀI ĐẶT THỜI GIAN & NGƯỠNG LOGIC ---
+// --- 7. CÀI ĐẶT CẢNH BÁO TỤ TẬP & THỜI GIAN ---
 async function saveWebSettings(e) {
   e.preventDefault();
+  const inputOcc = document.getElementById('inputMaxOccupancy');
   const inputStay = document.getElementById('inputStayTimeout');
-  const inputSound = document.getElementById('inputSoundHold');
-  const inputSmoke = document.getElementById('inputSmokeThresh');
-  const stayTimeout = parseInt(inputStay.value, 10);
-  const soundHold = parseFloat(inputSound.value);
-  const smokeThresh = parseInt(inputSmoke.value, 10);
+  const maxOccupancy = inputOcc ? parseInt(inputOcc.value, 10) : configuredMaxOccupancy;
+  const stayTimeout = inputStay ? parseInt(inputStay.value, 10) : configuredStayTimeoutMin;
 
   isSavingLogicSettings = true;
   try {
     await postStatusCommand('SET_LOGIC', {
-      stayTimeout,
-      soundHold,
-      smokeThresh
+      maxOccupancy,
+      stayTimeout
     });
 
+    configuredMaxOccupancy = maxOccupancy;
     configuredStayTimeoutMin = stayTimeout;
-    configuredSoundHoldSec = soundHold;
-    configuredSmokeThreshold = smokeThresh;
 
+    if (inputOcc) inputOcc.value = String(maxOccupancy);
     if (inputStay) inputStay.value = String(stayTimeout);
-    if (inputSound) inputSound.value = String(soundHold);
-    if (inputSmoke) inputSmoke.value = String(smokeThresh);
+    const lblOcc = document.getElementById('lblMaxOccupancy');
+    if (lblOcc) lblOcc.innerText = maxOccupancy + ' học sinh';
     const lblStay = document.getElementById('lblStayTimeout');
     if (lblStay) lblStay.innerText = stayTimeout + ' phút';
-    const lblSound = document.getElementById('lblSoundHold');
-    if (lblSound) lblSound.innerText = soundHold + ' giây';
-    const lblSmoke = document.getElementById('lblSmokeThresh');
-    if (lblSmoke) lblSmoke.innerText = String(smokeThresh);
 
     updateDynamicThresholdLabels();
 
-    addLogEntry("⚙️ Cập nhật cấu hình", `Ở tối đa: ${stayTimeout}p | Lọc âm: ${soundHold}s | Khói: ${smokeThresh}`, "badge-info", "Đã gửi xuống ESP32");
-    alert(`✅ ĐÃ LƯU CẤU HÌNH THÀNH CÔNG!\n\n• Thời gian ở tối đa: ${stayTimeout} phút\n• Thời gian lọc tiếng la hét: ${soundHold} giây\n• Ngưỡng khói thuốc: ${smokeThresh} ADC\n\nCấu hình đã được đồng bộ xuống thiết bị ESP32!`);
+    addLogEntry("⚙️ Cập nhật cấu hình", `Tụ tập: ≥${maxOccupancy} học sinh | Thời gian: ${stayTimeout} phút`, "badge-info", "Đã gửi xuống ESP32");
+    alert(`✅ ĐÃ LƯU CẤU HÌNH THÀNH CÔNG!\n\n• Số người tụ tập cảnh báo: từ ${maxOccupancy} học sinh trở lên\n• Thời gian cảnh báo: ${stayTimeout} phút\n\nCấu hình đã được đồng bộ xuống thiết bị ESP32!`);
 
     // Bắt đầu cửa sổ chờ 20s SAU khi đóng alert() để thanh trượt không bị giá trị cũ ghi đè trước khi ESP32 phản hồi
     pendingLogicSettings = {
+      maxOccupancy,
       stayTimeout,
-      soundHold,
-      smokeThresh,
       expiresAt: Date.now() + 20000
     };
   } catch (err) {
-    addLogEntry("❌ Lỗi lưu cấu hình", `Ở tối đa: ${stayTimeout}p | Lọc âm: ${soundHold}s | Khói: ${smokeThresh}`, "badge-danger", err.message);
+    addLogEntry("❌ Lỗi lưu cấu hình", `Tụ tập: ≥${maxOccupancy} HS | Thời gian: ${stayTimeout}p`, "badge-danger", err.message);
     alert("❌ Lưu cấu hình thất bại: " + err.message);
     return;
   } finally {
@@ -682,9 +691,16 @@ async function triggerRebootESP() {
 
 // --- 9. PHÁT THANH KHẨN CẤP (SIREN / SMOKE / RESET) ---
 async function sendQuickCommand(cmd) {
+  if (cmd === 'RESET') {
+    pendingResetUntil = Date.now() + 6000;
+    currentAlertLevel = 0;
+    renderEmergencyBanner(0);
+    renderSecurityStatus(0, isEsp32Online, null);
+  }
   try {
     await postStatusCommand(cmd);
   } catch (err) {
+    if (cmd === 'RESET') pendingResetUntil = 0;
     addLogEntry("❌ Lỗi gửi lệnh " + cmd, "Thao tác thất bại", "badge-danger", err.message);
     alert("❌ Không thể gửi lệnh " + cmd + ": " + err.message);
     return;

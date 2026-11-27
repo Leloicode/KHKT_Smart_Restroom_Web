@@ -41,6 +41,7 @@ const defaultState = {
   occupancy: 0,
   stayMinutes: 0,
   stayTimeoutSetting: 10,
+  maxOccupancySetting: 3,
   soundHoldSetting: 1.5,
   smokeThresholdSetting: 1800,
   uptimeSeconds: 0,

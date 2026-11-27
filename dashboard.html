@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Bảng Điều Khiển Giám Sát An Toàn WC Học Đường 24/7 | KHKT 2026-2027</title>
-  <link rel="stylesheet" href="css/style.css?v=20261118_LIVE_4">
+  <link rel="stylesheet" href="css/style.css?v=20261127_MOBILE_FIX">
 </head>
 <body>
 
@@ -101,6 +101,9 @@
         </div>
         <div class="security-status-actions">
           <span id="securityStatusTag" class="badge-status-safe">HOẠT ĐỘNG TỐT</span>
+          <button type="button" id="btnSecurityCancelAlert" class="btn-security-cancel" onclick="sendQuickCommand('RESET')" style="display: none;">
+            ✅ HỦY BÁO ĐỘNG
+          </button>
         </div>
       </div>
 
@@ -286,56 +289,41 @@
 
       <div class="settings-grid">
 
-        <!-- CỘT 1: CẤU HÌNH THỜI GIAN & NGƯỠNG LOGIC -->
+        <!-- CỘT 1: CẤU HÌNH CẢNH BÁO TỤ TẬP & THỜI GIAN -->
         <div class="card">
-          <h2 class="card-title">⏱️ Cấu Hình Thời Gian & Ngưỡng Logic</h2>
+          <h2 class="card-title">👥 Cấu Hình Cảnh Báo Tụ Tập & Thời Gian</h2>
           <p class="card-desc">
-            Điều chỉnh các ngưỡng thời gian và độ nhạy của cảm biến. Khi lưu, cấu hình sẽ ghi vĩnh viễn vào bộ nhớ Flash NVS của ESP32:
+            Điều chỉnh ngưỡng số học sinh tụ tập và thời gian cảnh báo trong nhà vệ sinh. Khi lưu, cấu hình sẽ ghi vĩnh viễn vào bộ nhớ Flash NVS của ESP32:
           </p>
 
           <form id="formLogicSettings" onsubmit="saveWebSettings(event)">
-            <!-- Slider 1: Thời gian ở tối đa -->
+            <!-- Slider 1: Số người tụ tập cảnh báo -->
             <div class="form-group-slider">
               <div class="slider-label">
-                <span>⏱️ Thời gian ở tối đa:</span>
+                <span>👥 Số người tụ tập cảnh báo:</span>
+                <strong id="lblMaxOccupancy" class="slider-val-badge">3 học sinh</strong>
+              </div>
+              <input type="range" id="inputMaxOccupancy" class="slider-input" min="2" max="10" step="1" value="3" 
+                     oninput="document.getElementById('lblMaxOccupancy').innerText = this.value + ' học sinh'">
+              <div class="slider-scale">
+                <span>2 HS (Test nhanh)</span>
+                <span>3 - 4 HS (Chuẩn trường)</span>
+                <span>10 HS</span>
+              </div>
+            </div>
+
+            <!-- Slider 2: Thời gian cảnh báo tụ tập / ở lâu -->
+            <div class="form-group-slider">
+              <div class="slider-label">
+                <span>⏱️ Thời gian cảnh báo:</span>
                 <strong id="lblStayTimeout" class="slider-val-badge">10 phút</strong>
               </div>
-              <input type="range" id="inputStayTimeout" class="slider-input" min="5" max="30" step="1" value="10" 
+              <input type="range" id="inputStayTimeout" class="slider-input" min="1" max="30" step="1" value="10" 
                      oninput="document.getElementById('lblStayTimeout').innerText = this.value + ' phút'">
               <div class="slider-scale">
-                <span>5p</span>
+                <span>1p (Test nhanh)</span>
                 <span>10 - 15p (Chuẩn trường)</span>
                 <span>30p</span>
-              </div>
-            </div>
-
-            <!-- Slider 2: Lọc âm thanh bạo lực -->
-            <div class="form-group-slider">
-              <div class="slider-label">
-                <span>🔊 Lọc âm bạo lực (Sound-Hold):</span>
-                <strong id="lblSoundHold" class="slider-val-badge">1.5 giây</strong>
-              </div>
-              <input type="range" id="inputSoundHold" class="slider-input" min="0.5" max="4.0" step="0.5" value="1.5" 
-                     oninput="document.getElementById('lblSoundHold').innerText = this.value + ' giây'">
-              <div class="slider-scale">
-                <span>0.5s</span>
-                <span>1.5s (Khuyên dùng)</span>
-                <span>4.0s</span>
-              </div>
-            </div>
-
-            <!-- Slider 3: Ngưỡng khói MQ-2 -->
-            <div class="form-group-slider">
-              <div class="slider-label">
-                <span>💨 Ngưỡng khói MQ-2 (ADC):</span>
-                <strong id="lblSmokeThresh" class="slider-val-badge">1800</strong>
-              </div>
-              <input type="range" id="inputSmokeThresh" class="slider-input" min="1000" max="3000" step="100" value="1800" 
-                     oninput="document.getElementById('lblSmokeThresh').innerText = this.value">
-              <div class="slider-scale">
-                <span>1000 ADC (Nhạy)</span>
-                <span>1800 ADC (Chuẩn)</span>
-                <span>3000 ADC</span>
               </div>
             </div>
 
@@ -395,6 +383,6 @@
     Hệ Thống Giám Sát An Toàn Nhà Vệ Sinh Học Đường • <strong>Trường THCS Nguyễn Công Trứ</strong>
   </footer>
 
-  <script src="js/app.js?v=20261126_LIVE_SENSORS"></script>
+  <script src="js/app.js?v=20261127_LOGIC_V2"></script>
 </body>
 </html>
