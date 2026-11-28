@@ -122,6 +122,7 @@ const PTT_MAX_DURATION_SEC = 6;
 const PTT_MIN_DURATION_SEC = 0.25;
 
 let previousOnlineStatus = null;
+let lastGoodOnlineAt = 0;
 let latestStatusSeq = 0;
 let pendingResetUntil = 0;
 let isPttActive = false;
@@ -170,6 +171,7 @@ async function fetchDeviceStatus() {
     if (data && data.isOnline) {
       // Khi ESP32 trực tuyến: nhận diện ngay lập tức và dùng 100% dữ liệu thật từ phần cứng
       isEsp32Online = true;
+      lastGoodOnlineAt = Date.now();
 
       if (previousOnlineStatus === false || previousOnlineStatus === null) {
         addLogEntry("Phần cứng ESP32 đã kết nối", data.currentWifi || "WiFi Sa Bàn", "badge-success", "🟢 Thiết bị trực tuyến - Nhận dữ liệu thực 100%");
@@ -177,6 +179,16 @@ async function fetchDeviceStatus() {
       previousOnlineStatus = true;
       updateHardwareControlsState(true);
       renderRealData(data);
+    } else if (
+      data &&
+      !data.isOnline &&
+      !data.lastUpdated &&
+      previousOnlineStatus === true &&
+      (Date.now() - lastGoodOnlineAt < 10000)
+    ) {
+      // Bỏ qua 1 nhịp cold-start container rỗng (lastUpdated=null) của Vercel Serverless trong 10s gần nhất
+      // để Web không bị chớp "Mất kết nối -> Trực tuyến lại trong 1 giây"
+      return;
     } else {
       isEsp32Online = false;
       if (previousOnlineStatus === true) {
@@ -601,7 +613,7 @@ window.triggerHardwareTest = async function(cmd) {
   return true;
 };
 
-setInterval(fetchDeviceStatus, 2000);
+setInterval(fetchDeviceStatus, 1000);
 fetchDeviceStatus();
 
 // --- 7. CÀI ĐẶT CẢNH BÁO TỤ TẬP & THỜI GIAN ---
