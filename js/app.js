@@ -885,11 +885,22 @@ function uint8ToBase64(bytes) {
   return btoa(binary);
 }
 
+function isMediaStreamLive(stream) {
+  if (!stream || stream.active === false) return false;
+  if (typeof stream.getAudioTracks !== 'function') return true;
+  const tracks = stream.getAudioTracks();
+  return tracks.length > 0 && tracks.some((t) => t.readyState === 'live' && t.enabled !== false && t.muted !== true);
+}
+
 function cleanupPttAudioNodes() {
   if (pttTimerInterval) {
     clearInterval(pttTimerInterval);
     pttTimerInterval = null;
   }
+}
+
+function teardownPttAudioGraph() {
+  cleanupPttAudioNodes();
   try {
     if (pttProcessorNode) {
       pttProcessorNode.onaudioprocess = null;
@@ -902,9 +913,91 @@ function cleanupPttAudioNodes() {
   try {
     if (pttSilentGainNode) pttSilentGainNode.disconnect();
   } catch (_e) { /* ignore */ }
+  try {
+    if (mediaStream && typeof mediaStream.getTracks === 'function') {
+      mediaStream.getTracks().forEach((t) => t.stop());
+    }
+  } catch (_e) { /* ignore */ }
   pttProcessorNode = null;
   pttSourceNode = null;
   pttSilentGainNode = null;
+  analyser = null;
+  mediaStream = null;
+}
+
+async function ensurePttAudioGraph(mySession) {
+  if (!audioContext || audioContext.state === 'closed') {
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  // Xử lý cả trạng thái 'suspended' lẫn 'interrupted' trên iOS Safari / Telegram / Zalo WebView
+  if (typeof audioContext.resume === 'function' && audioContext.state !== 'running') {
+    await audioContext.resume();
+  }
+
+  // Nếu stream cũ đã chết/bị OS ngắt hoặc chưa tạo node -> dọn sạch rồi mở lại luồng mic mới
+  const hasLiveGraph = isMediaStreamLive(mediaStream) && pttSourceNode && analyser &&
+    (typeof audioContext.createScriptProcessor !== 'function' || pttProcessorNode);
+  if (hasLiveGraph) {
+    return true;
+  }
+
+  teardownPttAudioGraph();
+  const acquiredStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true
+    }
+  });
+
+  if (!isPttActive || mySession !== pttSessionId) {
+    if (acquiredStream && typeof acquiredStream.getTracks === 'function') {
+      acquiredStream.getTracks().forEach((t) => t.stop());
+    }
+    return false;
+  }
+
+  mediaStream = acquiredStream;
+  if (typeof mediaStream.getAudioTracks === 'function') {
+    mediaStream.getAudioTracks().forEach((track) => {
+      track.onended = () => {
+        if (!isPttActive) teardownPttAudioGraph();
+      };
+    });
+  }
+
+  // Chỉ tạo MediaStreamSource + Analyser + ScriptProcessor 1 LẦN DUY NHẤT cho mỗi luồng mic sống
+  // (Tránh lỗi iOS WebKit mất sóng & câm mic ở lượt bấm thứ 3 khi gọi createMediaStreamSource lặp lại!)
+  const source = audioContext.createMediaStreamSource(mediaStream);
+  pttSourceNode = source;
+  analyser = audioContext.createAnalyser();
+  analyser.fftSize = 64;
+  source.connect(analyser);
+
+  if (typeof audioContext.createScriptProcessor === 'function') {
+    const srcRate = Number(audioContext.sampleRate) || 44100;
+    const maxInputSamples = Math.ceil(srcRate * PTT_MAX_DURATION_SEC);
+    pttProcessorNode = audioContext.createScriptProcessor(2048, 1, 1);
+    pttProcessorNode.onaudioprocess = (ev) => {
+      if (!isPttActive) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      pttRecordedChunks.push(new Float32Array(input));
+      pttRecordedSamples += input.length;
+      if (pttRecordedSamples >= maxInputSamples) {
+        stopPTT();
+      }
+    };
+    source.connect(pttProcessorNode);
+    if (typeof audioContext.createGain === 'function') {
+      pttSilentGainNode = audioContext.createGain();
+      pttSilentGainNode.gain.value = 0;
+      pttProcessorNode.connect(pttSilentGainNode);
+      pttSilentGainNode.connect(audioContext.destination);
+    } else if (audioContext.destination) {
+      pttProcessorNode.connect(audioContext.destination);
+    }
+  }
+  return true;
 }
 
 async function startPTT() {
@@ -929,60 +1022,8 @@ async function startPTT() {
   });
 
   try {
-    if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    if (typeof audioContext.resume === 'function' && audioContext.state === 'suspended') {
-      await audioContext.resume();
-    }
-    let acquiredStream = null;
-    if (!mediaStream) {
-      acquiredStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
-    }
-    if (!isPttActive || mySession !== pttSessionId) {
-      if (acquiredStream && typeof acquiredStream.getTracks === 'function') {
-        acquiredStream.getTracks().forEach((t) => t.stop());
-      }
-      return;
-    }
-    if (acquiredStream) {
-      mediaStream = acquiredStream;
-    }
-
-    const source = audioContext.createMediaStreamSource(mediaStream);
-    pttSourceNode = source;
-    analyser = audioContext.createAnalyser();
-    analyser.fftSize = 64;
-    source.connect(analyser);
-
-    // Thu mẫu âm thanh PCM thực từ micro trình duyệt để truyền xuống ESP32
-    if (typeof audioContext.createScriptProcessor === 'function') {
-      const srcRate = Number(audioContext.sampleRate) || 44100;
-      const maxInputSamples = Math.ceil(srcRate * PTT_MAX_DURATION_SEC);
-      pttProcessorNode = audioContext.createScriptProcessor(2048, 1, 1);
-      pttProcessorNode.onaudioprocess = (ev) => {
-        if (!isPttActive || mySession !== pttSessionId) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        pttRecordedChunks.push(new Float32Array(input));
-        pttRecordedSamples += input.length;
-        if (pttRecordedSamples >= maxInputSamples) {
-          stopPTT();
-        }
-      };
-      source.connect(pttProcessorNode);
-      if (typeof audioContext.createGain === 'function') {
-        pttSilentGainNode = audioContext.createGain();
-        pttSilentGainNode.gain.value = 0;
-        pttProcessorNode.connect(pttSilentGainNode);
-        pttSilentGainNode.connect(audioContext.destination);
-      } else if (audioContext.destination) {
-        pttProcessorNode.connect(audioContext.destination);
-      }
-    }
+    const ready = await ensurePttAudioGraph(mySession);
+    if (!ready || !isPttActive || mySession !== pttSessionId) return;
 
     pttRecordStartMs = Date.now();
     pttTimerInterval = setInterval(() => {
@@ -1000,7 +1041,7 @@ async function startPTT() {
     drawVisualizer(mySession);
   } catch (_err) {
     if (!isPttActive || mySession !== pttSessionId) return;
-    cleanupPttAudioNodes();
+    teardownPttAudioGraph();
     const canvas = document.getElementById('audioVisualizer');
     if (canvas && typeof canvas.getContext === 'function') {
       const ctx = canvas.getContext('2d');
@@ -1070,6 +1111,12 @@ async function stopPTT() {
     }
   }
 
+  const heldMs = Date.now() - pttRecordStartMs;
+  if (heldMs > 600 && capturedSamples === 0) {
+    // Tự phục hồi nếu trình duyệt di động tạm đóng luồng thu âm (tránh kẹt câm ở lượt kế tiếp)
+    teardownPttAudioGraph();
+  }
+
   if (hint) hint.innerText = 'Chạm & giữ nút tròn (>0.5s) để ghi âm & phát giọng nói';
 }
 
@@ -1128,3 +1175,17 @@ document.addEventListener('DOMContentLoaded', () => {
   updateDynamicThresholdLabels();
   updateHardwareControlsState(isEsp32Online);
 });
+
+// Tự động giải phóng micro khi đóng trang hoặc chuyển ứng dụng để lần mở lại không bị treo track
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    if (!isPttActive) teardownPttAudioGraph();
+  });
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !isPttActive) {
+      teardownPttAudioGraph();
+    }
+  });
+}
