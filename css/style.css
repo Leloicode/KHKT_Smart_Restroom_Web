@@ -464,9 +464,9 @@ body {
 .metric-subtitle {
   font-size: 0.75rem;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  line-height: 1.35;
+  word-break: break-word;
 }
 
 .gauge-bar-bg {
@@ -1001,7 +1001,72 @@ body {
   }
 
   .metric-subtitle {
-    font-size: 0.7rem;
+    font-size: 0.72rem;
+    line-height: 1.3;
+  }
+
+  /* THẺ TRẠNG THÁI AN NINH GỌN GÀNG TRÊN MOBILE (KHÔNG BỊ CAO TO ĐÙNG) */
+  .security-status-card {
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .security-status-left {
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .security-status-badge {
+    width: 38px;
+    height: 38px;
+    flex: 0 0 38px;
+    font-size: 1.25rem;
+    border-radius: 10px;
+  }
+
+  .security-status-label {
+    font-size: 0.68rem;
+  }
+
+  .security-status-title {
+    font-size: 0.92rem;
+    line-height: 1.3;
+    margin: 2px 0 4px 0;
+  }
+
+  .security-status-desc {
+    font-size: 0.76rem;
+    line-height: 1.35;
+  }
+
+  .security-status-actions {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px solid rgba(0, 0, 0, 0.07);
+  }
+
+  /* BỘ NÚT KIỂM TRA PHẦN CỨNG TRÊN MOBILE */
+  .hardware-test-card {
+    margin-top: 14px;
+  }
+
+  .hardware-buttons-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .btn-hw {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 10px 12px;
+    font-size: 0.82rem;
   }
 
   /* PTT MIC VỪA TAY TRÊN MOBILE */
@@ -1082,7 +1147,7 @@ body {
   flex: 1;
 }
 
-.security-status-left > div {
+.security-status-left > div:not(.security-status-badge) {
   min-width: 0;
   flex: 1;
 }
@@ -1115,13 +1180,14 @@ body {
 }
 
 .security-status-badge {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
   border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.6rem;
+  font-size: 1.45rem;
   flex-shrink: 0;
 }
 
